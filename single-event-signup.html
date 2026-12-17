@@ -1,0 +1,1129 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>活動報名系統</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #FFF8F1; font-family: 'Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif; }
+  select, input, button, textarea { font-family: inherit; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+// ============================================================
+// 🔧 這些是第一次架站才需要改的初始預設值。
+// 標題、活動說明、開放/截止時間、場次、每次可帶人數，之後都可以直接在
+// 「管理」後台裡設定，不用再回來改程式碼。
+// ============================================================
+
+const EVENT_TITLE = "活動報名系統";
+const EVENT_SUBTITLE = "請選擇你要報名的場次";
+const EVENT_DESCRIPTION = "活動詳細說明請填寫在這裡，例如活動時間、地點、注意事項等，支援換行。";
+
+const DEPARTMENTS = ["仙", "風", "D", "J", "G", "軟"];
+const DEFAULT_PASSWORD = "admin123";
+
+const OPEN_TIME  = new Date(2026, 0, 1, 0, 0, 0);
+const CLOSE_TIME = new Date(2026, 11, 31, 23, 59, 59);
+
+const DEFAULT_MAX_GROUP_SIZE = 1; // 一次報名最多可帶幾人（含本人），管理後台可直接改
+const DEFAULT_ITEMS = []; // 預設不帶任何場次，請在管理後台的「場次設定」新增
+
+// 場次卡片顏色自動輪替，不用手動設定
+const PALETTE = [
+  { color: "#D97706", light: "#FFFBEB" },
+  { color: "#7C3AED", light: "#F5F3FF" },
+  { color: "#059669", light: "#ECFDF5" },
+  { color: "#DC2626", light: "#FEF2F2" },
+  { color: "#2563EB", light: "#EFF6FF" },
+  { color: "#DB2777", light: "#FDF2F8" },
+];
+function paletteFor(i) { return PALETTE[i % PALETTE.length]; }
+
+const C = {
+  bg: "#FFF8F1", card: "#FFFFFF", primary: "#D97706", primaryLight: "#FFFBEB",
+  text: "#1E293B", muted: "#78716C", border: "#FDE8CC",
+  danger: "#DC2626", success: "#16A34A", warning: "#B45309",
+};
+
+// ⚠️ 請改成你自己的 Google Apps Script 部署網址
+const SCRIPT_URL = "https://script.google.com/macros/s/REPLACE_WITH_YOUR_DEPLOYMENT_ID/exec";
+const MANUAL_CLOSED_KEY = "event_manual_closed";
+
+// ============================================================
+// 以下為共用邏輯，一般不需要修改
+// ============================================================
+
+async function apiCall(payload) {
+  const readActions = ["getRegs", "getPassword", "getEventTimes", "getEventInfo", "getGroupSize", "getItemsConfig"];
+  if (readActions.includes(payload.action)) {
+    try {
+      const params = new URLSearchParams({ data: JSON.stringify(payload) });
+      const res = await fetch(`${SCRIPT_URL}?${params.toString()}`, { method: "GET", redirect: "follow" });
+      const text = await res.text();
+      return JSON.parse(text);
+    } catch (e) { return {}; }
+  } else {
+    try {
+      const params = new URLSearchParams({ data: JSON.stringify(payload) });
+      const res = await fetch(`${SCRIPT_URL}?${params.toString()}`, { method: "GET", redirect: "follow" });
+      const text = await res.text();
+      return JSON.parse(text);
+    } catch (e) {
+      await fetch(SCRIPT_URL, { method: "POST", mode: "no-cors", body: JSON.stringify(payload) });
+      return { success: true };
+    }
+  }
+}
+
+function loadManualClosed() { try { return localStorage.getItem(MANUAL_CLOSED_KEY) === "1"; } catch { return false; } }
+function saveManualClosed(v) { try { localStorage.setItem(MANUAL_CLOSED_KEY, v ? "1" : "0"); } catch {} }
+
+function genId(prefix) { return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`; }
+
+async function loadPasswordFromSheet() {
+  try { const result = await apiCall({ action: "getPassword" }); return result.password || DEFAULT_PASSWORD; }
+  catch { return DEFAULT_PASSWORD; }
+}
+async function savePasswordToSheet(pw) { try { await apiCall({ action: "savePassword", password: pw }); } catch {} }
+
+async function loadEventInfoFromSheet() {
+  try {
+    const result = await apiCall({ action: "getEventInfo" });
+    return {
+      title: result.title || EVENT_TITLE,
+      subtitle: result.subtitle || EVENT_SUBTITLE,
+      description: result.description || EVENT_DESCRIPTION,
+    };
+  } catch { return { title: EVENT_TITLE, subtitle: EVENT_SUBTITLE, description: EVENT_DESCRIPTION }; }
+}
+async function saveEventInfoToSheet(title, subtitle, description) {
+  try { await apiCall({ action: "saveEventInfo", title, subtitle, description }); } catch {}
+}
+
+async function loadEventTimesFromSheet() {
+  try {
+    const result = await apiCall({ action: "getEventTimes" });
+    return {
+      openTime: result.openTime ? new Date(result.openTime) : OPEN_TIME,
+      closeTime: result.closeTime ? new Date(result.closeTime) : CLOSE_TIME,
+    };
+  } catch { return { openTime: OPEN_TIME, closeTime: CLOSE_TIME }; }
+}
+async function saveEventTimesToSheet(openTime, closeTime) {
+  try { await apiCall({ action: "saveEventTimes", openTime: openTime.toISOString(), closeTime: closeTime.toISOString() }); } catch {}
+}
+
+async function loadGroupSizeFromSheet() {
+  try {
+    const result = await apiCall({ action: "getGroupSize" });
+    const n = parseInt(result.maxGroupSize, 10);
+    return (n && n > 0) ? n : DEFAULT_MAX_GROUP_SIZE;
+  } catch { return DEFAULT_MAX_GROUP_SIZE; }
+}
+async function saveGroupSizeToSheet(n) { try { await apiCall({ action: "saveGroupSize", maxGroupSize: n }); } catch {} }
+
+async function loadItemsConfigFromSheet() {
+  try {
+    const result = await apiCall({ action: "getItemsConfig" });
+    return Array.isArray(result.items) ? result.items : DEFAULT_ITEMS;
+  } catch { return DEFAULT_ITEMS; }
+}
+async function saveItemsConfigToSheet(items) { try { await apiCall({ action: "saveItemsConfig", items }); } catch {} }
+
+function toDatetimeLocal(d) {
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function getCountdownInfo(now, manualClosed, openTimeDate, closeTimeDate) {
+  const openTime = openTimeDate.getTime();
+  const closeTime = closeTimeDate.getTime();
+  const nowTime = now.getTime();
+
+  if (manualClosed) return { type: "closed", text: "本次活動報名已由管理員手動關閉" };
+
+  if (nowTime < openTime) {
+    const diff = openTime - nowTime;
+    const days = Math.floor(diff / 86400000);
+    const hrs = Math.floor((diff % 86400000) / 3600000);
+    const mins = Math.floor((diff % 3600000) / 60000);
+    return { type: "pending", text: `距離開放報名還有 ${days}天 ${hrs}小時 ${mins}分鐘` };
+  } else if (nowTime <= closeTime) {
+    const diff = closeTime - nowTime;
+    const days = Math.floor(diff / 86400000);
+    const hrs = Math.floor((diff % 86400000) / 3600000);
+    const mins = Math.floor((diff % 3600000) / 60000);
+    return { type: "open", text: `報名開放中！截止倒數：${days}天 ${hrs}小時 ${mins}分鐘` };
+  } else {
+    return { type: "closed", text: "本次活動報名已截止" };
+  }
+}
+
+function emptyForm() {
+  return { department: "", peopleCount: 1, people: [{ name: "", phone: "" }], selections: {} };
+}
+
+const inputSt = (err) => ({
+  width: "100%", boxSizing: "border-box", padding: "10px 12px", borderRadius: 8,
+  border: `1.5px solid ${err ? C.danger : C.border}`, fontSize: 14, outline: "none",
+  fontFamily: "inherit", background: "#fff",
+});
+
+function App() {
+  const [tab, setTab] = useState("register");
+  const [regs, setRegs] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [successData, setSuccessData] = useState(null);
+  const [manualClosed, setManualClosed] = useState(loadManualClosed);
+
+  const [form, setForm] = useState(emptyForm());
+  const [errors, setErrors] = useState({});
+  const [toast, setToast] = useState(null);
+  const [editId, setEditId] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null);
+
+  const [queryName, setQueryName] = useState("");
+  const [queryDept, setQueryDept] = useState("");
+  const [queryResult, setQueryResult] = useState(null);
+  const [queryLoading, setQueryLoading] = useState(false);
+  const [queryError, setQueryError] = useState("");
+
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
+  const [pwInput, setPwInput] = useState("");
+  const [pwError, setPwError] = useState("");
+  const [sheetPassword, setSheetPassword] = useState(DEFAULT_PASSWORD);
+  const [showChangePw, setShowChangePw] = useState(false);
+  const [newPw, setNewPw] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [changePwError, setChangePwError] = useState("");
+  const [adminTab, setAdminTab] = useState("status");
+
+  const [eventOpenTime, setEventOpenTime] = useState(OPEN_TIME);
+  const [eventCloseTime, setEventCloseTime] = useState(CLOSE_TIME);
+  const [timeInput, setTimeInput] = useState({ open: toDatetimeLocal(OPEN_TIME), close: toDatetimeLocal(CLOSE_TIME) });
+  const [timeSaving, setTimeSaving] = useState(false);
+  const [timeError, setTimeError] = useState("");
+
+  const [eventTitle, setEventTitle] = useState(EVENT_TITLE);
+  const [eventSubtitle, setEventSubtitle] = useState(EVENT_SUBTITLE);
+  const [eventDescription, setEventDescription] = useState(EVENT_DESCRIPTION);
+  const [infoInput, setInfoInput] = useState({ title: EVENT_TITLE, subtitle: EVENT_SUBTITLE, description: EVENT_DESCRIPTION });
+  const [infoSaving, setInfoSaving] = useState(false);
+  const [infoError, setInfoError] = useState("");
+
+  const [maxGroupSize, setMaxGroupSize] = useState(DEFAULT_MAX_GROUP_SIZE);
+  const [groupSizeInput, setGroupSizeInput] = useState(String(DEFAULT_MAX_GROUP_SIZE));
+  const [groupSizeSaving, setGroupSizeSaving] = useState(false);
+  const [groupSizeError, setGroupSizeError] = useState("");
+
+  const [items, setItems] = useState(DEFAULT_ITEMS);
+  const [itemsDraft, setItemsDraft] = useState(DEFAULT_ITEMS);
+  const [itemsSaving, setItemsSaving] = useState(false);
+  const [itemsError, setItemsError] = useState("");
+
+  useEffect(() => { loadPasswordFromSheet().then(pw => setSheetPassword(pw)); }, []);
+  useEffect(() => {
+    loadEventTimesFromSheet().then(({ openTime, closeTime }) => {
+      setEventOpenTime(openTime);
+      setEventCloseTime(closeTime);
+      setTimeInput({ open: toDatetimeLocal(openTime), close: toDatetimeLocal(closeTime) });
+    });
+  }, []);
+  useEffect(() => {
+    loadEventInfoFromSheet().then(({ title, subtitle, description }) => {
+      setEventTitle(title);
+      setEventSubtitle(subtitle);
+      setEventDescription(description);
+      setInfoInput({ title, subtitle, description });
+    });
+  }, []);
+  useEffect(() => {
+    loadGroupSizeFromSheet().then(n => { setMaxGroupSize(n); setGroupSizeInput(String(n)); });
+  }, []);
+  useEffect(() => {
+    loadItemsConfigFromSheet().then(list => { setItems(list); setItemsDraft(list); });
+  }, []);
+  useEffect(() => { saveManualClosed(manualClosed); }, [manualClosed]);
+
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 60000);
+    return () => clearInterval(t);
+  }, []);
+
+  const countdown = getCountdownInfo(now, manualClosed, eventOpenTime, eventCloseTime);
+  const isOpen = countdown.type === "open";
+
+  async function handleSaveEventTimes() {
+    const o = new Date(timeInput.open);
+    const c = new Date(timeInput.close);
+    if (isNaN(o.getTime()) || isNaN(c.getTime())) { setTimeError("請選擇正確的日期時間"); return; }
+    if (o.getTime() >= c.getTime()) { setTimeError("截止時間必須晚於開放時間"); return; }
+    setTimeError(""); setTimeSaving(true);
+    await saveEventTimesToSheet(o, c);
+    setEventOpenTime(o); setEventCloseTime(c);
+    setTimeSaving(false);
+    showToast("開放／截止時間已更新 ✓");
+  }
+
+  async function handleSaveEventInfo() {
+    if (!infoInput.title.trim()) { setInfoError("活動標題不能空白"); return; }
+    setInfoError(""); setInfoSaving(true);
+    await saveEventInfoToSheet(infoInput.title.trim(), infoInput.subtitle.trim(), infoInput.description);
+    setEventTitle(infoInput.title.trim());
+    setEventSubtitle(infoInput.subtitle.trim());
+    setEventDescription(infoInput.description);
+    setInfoSaving(false);
+    showToast("活動名稱已更新 ✓");
+  }
+
+  async function handleSaveGroupSize() {
+    const n = parseInt(groupSizeInput, 10);
+    if (!n || n < 1) { setGroupSizeError("請輸入大於 0 的整數"); return; }
+    setGroupSizeError(""); setGroupSizeSaving(true);
+    await saveGroupSizeToSheet(n);
+    setMaxGroupSize(n);
+    setGroupSizeSaving(false);
+    showToast("每次報名人數上限已更新 ✓");
+  }
+
+  // ── 場次設定（草稿編輯） ──
+  function addDraftItem() {
+    setItemsDraft(prev => [...prev, {
+      id: genId("item"), label: "", venue: "", maxSelect: 1,
+      sessions: [{ id: genId("s"), label: "", capacity: 30 }],
+    }]);
+  }
+  function removeDraftItem(itemId) { setItemsDraft(prev => prev.filter(it => it.id !== itemId)); }
+  function updateDraftItem(itemId, field, value) {
+    setItemsDraft(prev => prev.map(it => it.id === itemId ? { ...it, [field]: value } : it));
+  }
+  function addDraftSession(itemId) {
+    setItemsDraft(prev => prev.map(it => it.id !== itemId ? it : {
+      ...it, sessions: [...it.sessions, { id: genId("s"), label: "", capacity: 30 }],
+    }));
+  }
+  function removeDraftSession(itemId, sessionId) {
+    setItemsDraft(prev => prev.map(it => it.id !== itemId ? it : {
+      ...it, sessions: it.sessions.filter(s => s.id !== sessionId),
+    }));
+  }
+  function updateDraftSession(itemId, sessionId, field, value) {
+    setItemsDraft(prev => prev.map(it => it.id !== itemId ? it : {
+      ...it, sessions: it.sessions.map(s => s.id === sessionId ? { ...s, [field]: value } : s),
+    }));
+  }
+  async function handleSaveItems() {
+    for (const it of itemsDraft) {
+      if (!it.label.trim()) { setItemsError("每個活動都要填寫活動名稱"); return; }
+      if (it.sessions.length === 0) { setItemsError(`「${it.label}」至少需要一個場次`); return; }
+      for (const s of it.sessions) {
+        if (!s.label.trim()) { setItemsError(`「${it.label}」有場次沒填寫名稱`); return; }
+        if (s.capacity === "" || isNaN(Number(s.capacity)) || Number(s.capacity) < 0) {
+          setItemsError(`「${it.label}」的場次名額要填寫 0 或以上的數字`); return;
+        }
+      }
+    }
+    setItemsError("");
+    const cleaned = itemsDraft.map(it => ({
+      id: it.id, label: it.label.trim(), venue: (it.venue || "").trim(),
+      maxSelect: Number(it.maxSelect) || 1,
+      sessions: it.sessions.map(s => ({ id: s.id, label: s.label.trim(), capacity: Number(s.capacity) })),
+    }));
+    setItemsSaving(true);
+    await saveItemsConfigToSheet(cleaned);
+    setItems(cleaned); setItemsDraft(cleaned);
+    setItemsSaving(false);
+    showToast("場次設定已更新 ✓");
+  }
+
+  async function loadRegsFromSheet() {
+    try {
+      const result = await apiCall({ action: "getRegs" });
+      if (result.regs) {
+        const parsed = result.regs.map(r => {
+          let people = []; try { people = JSON.parse(r["人員(JSON)"] || "[]"); } catch {}
+          let selections = {}; try { selections = JSON.parse(r["場次(JSON)"] || "{}"); } catch {}
+          return {
+            id: r["ID"], department: r["部門"],
+            peopleCount: parseInt(r["人數"], 10) || people.length || 1,
+            people, selections,
+            peopleSummary: r["人員摘要"] || "", selectionsSummary: r["場次摘要"] || "",
+            createdAt: r["報名時間"],
+          };
+        });
+        setRegs(parsed);
+      }
+    } catch (e) { console.log("載入資料失敗", e); }
+  }
+
+  useEffect(() => { loadRegsFromSheet(); }, []);
+
+  function getCount(sessionId) {
+    return regs.reduce((sum, r) => {
+      const hit = Object.values(r.selections || {}).some(arr => Array.isArray(arr) && arr.includes(sessionId));
+      return hit ? sum + (r.peopleCount || 1) : sum;
+    }, 0);
+  }
+  function setPeopleCount(n) {
+    setForm(prev => {
+      const people = prev.people.slice(0, n);
+      while (people.length < n) people.push({ name: "", phone: "" });
+      return { ...prev, peopleCount: n, people };
+    });
+  }
+  function updatePerson(idx, field, value) {
+    setForm(prev => {
+      const people = prev.people.map((p, i) => i === idx ? { ...p, [field]: value } : p);
+      return { ...prev, people };
+    });
+  }
+  function toggleSession(item, sessionId) {
+    setForm(prev => {
+      const cur = prev.selections[item.id] || [];
+      if (cur.includes(sessionId)) {
+        return { ...prev, selections: { ...prev.selections, [item.id]: cur.filter(x => x !== sessionId) } };
+      }
+      const session = item.sessions.find(s => s.id === sessionId);
+      const remain = (session ? session.capacity : 0) - getCount(sessionId);
+      if (remain < prev.peopleCount) return prev; // 名額不足，不做任何變化（按鈕應已 disabled）
+      if (item.maxSelect && item.maxSelect <= 1) {
+        return { ...prev, selections: { ...prev.selections, [item.id]: [sessionId] } };
+      }
+      if (item.maxSelect && cur.length >= item.maxSelect) return prev;
+      return { ...prev, selections: { ...prev.selections, [item.id]: [...cur, sessionId] } };
+    });
+  }
+  function validate() {
+    const e = {};
+    if (!form.department) e.department = "請選擇部門";
+    const peopleOk = form.people.slice(0, form.peopleCount).every(p => String(p.name || "").trim() && String(p.phone || "").trim());
+    if (!peopleOk) e.people = "請完整填寫每位報名人的姓名與手機";
+    if (items.length === 0) e.general = "目前尚未設定報名場次，請聯絡管理員";
+    else {
+      const hasAny = Object.values(form.selections).some(arr => arr && arr.length > 0);
+      if (!hasAny) e.general = "請至少選擇一個場次";
+    }
+    setErrors(e); return !Object.keys(e).length;
+  }
+  async function submitForm() {
+    if (!validate()) return;
+    setLoading(true);
+    const payload = {
+      department: form.department,
+      people: form.people.slice(0, form.peopleCount).map(p => ({ name: p.name.trim(), phone: p.phone.trim() })),
+      selections: form.selections,
+    };
+    try {
+      if (editId) {
+        const result = await apiCall({ action: "updateReg", id: editId, ...payload });
+        if (result.error) { showToast(result.error, "error"); setLoading(false); return; }
+        showToast("已更新報名資料 ✓"); setEditId(null);
+      } else {
+        const result = await apiCall({ action: "addReg", ...payload });
+        if (result.error) { showToast(result.error, "error"); setLoading(false); return; }
+        showToast("報名成功！✓");
+        setSuccessData(payload);
+      }
+      await loadRegsFromSheet();
+      setForm(emptyForm()); setErrors({});
+    } catch (e) { showToast("送出失敗，請重試", "error"); }
+    setLoading(false);
+  }
+  function showToast(msg, type = "success") { setToast({ msg, type }); setTimeout(() => setToast(null), 3500); }
+  function startEdit(r) {
+    const people = r.people && r.people.length ? r.people : [{ name: "", phone: "" }];
+    setForm({ department: r.department, peopleCount: r.peopleCount || people.length, people, selections: r.selections || {} });
+    setEditId(r.id); setTab("register"); window.scrollTo(0, 0);
+  }
+  async function deleteReg(id) {
+    setLoading(true);
+    try {
+      const result = await apiCall({ action: "deleteReg", id });
+      if (result.error) { showToast(result.error, "error"); setLoading(false); return; }
+      await loadRegsFromSheet();
+      setConfirmDelete(null); showToast("已刪除報名", "error");
+    } catch (e) { showToast("刪除失敗", "error"); }
+    setLoading(false);
+  }
+  async function handleQuery() {
+    if (!queryName.trim()) { setQueryError("請輸入姓名"); return; }
+    if (!queryDept) { setQueryError("請選擇部門"); return; }
+    setQueryLoading(true); setQueryResult(null); setQueryError("");
+    try {
+      await loadRegsFromSheet();
+      const result = await apiCall({ action: "getRegs" });
+      const parsed = (result.regs || []).map(r => {
+        let people = []; try { people = JSON.parse(r["人員(JSON)"] || "[]"); } catch {}
+        let selections = {}; try { selections = JSON.parse(r["場次(JSON)"] || "{}"); } catch {}
+        return {
+          id: r["ID"], department: r["部門"],
+          peopleCount: parseInt(r["人數"], 10) || people.length || 1,
+          people, selections,
+          peopleSummary: r["人員摘要"] || "", selectionsSummary: r["場次摘要"] || "",
+          createdAt: r["報名時間"],
+        };
+      });
+      const found = parsed.find(r => r.people[0] && r.people[0].name === queryName.trim() && r.department === queryDept);
+      if (found) setQueryResult(found);
+      else setQueryError("找不到符合的報名紀錄，請確認姓名與部門是否正確");
+    } catch (e) { setQueryError("查詢失敗，請稍後再試"); }
+    setQueryLoading(false);
+  }
+  function handleUnlock() {
+    if (pwInput === sheetPassword) { setAdminUnlocked(true); setPwError(""); setPwInput(""); }
+    else setPwError("密碼錯誤，請重新輸入");
+  }
+  async function handleChangePw() {
+    if (!newPw.trim()) { setChangePwError("新密碼不能為空白"); return; }
+    if (newPw.length < 4) { setChangePwError("密碼至少需要4個字元"); return; }
+    if (newPw !== confirmPw) { setChangePwError("兩次密碼不一致"); return; }
+    await savePasswordToSheet(newPw);
+    setSheetPassword(newPw);
+    setNewPw(""); setConfirmPw(""); setChangePwError(""); setShowChangePw(false); showToast("密碼已更新 ✓");
+  }
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bg, color: C.text }}>
+      {toast && (
+        <div style={{ position: "fixed", top: 18, left: "50%", transform: "translateX(-50%)",
+          background: toast.type === "error" ? C.danger : C.success,
+          color: "#fff", padding: "10px 24px", borderRadius: 8, fontWeight: 700, fontSize: 14,
+          boxShadow: "0 4px 16px rgba(0,0,0,0.18)", whiteSpace: "nowrap", zIndex: 9999 }}>
+          {toast.msg}
+        </div>
+      )}
+
+      {successData && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex",
+          alignItems: "center", justifyContent: "center", zIndex: 9998, padding: 16 }}>
+          <div style={{ background: "#fff", borderRadius: 16, width: "100%", maxWidth: 420,
+            boxShadow: "0 8px 32px rgba(0,0,0,0.2)", overflow: "hidden" }}>
+            <div style={{ background: `linear-gradient(135deg, ${C.primary}, #92400E)`, padding: "20px 24px", textAlign: "center" }}>
+              <div style={{ fontSize: 48, marginBottom: 8 }}>✅</div>
+              <div style={{ color: "#fff", fontWeight: 800, fontSize: 20 }}>報名成功！</div>
+              <div style={{ color: "rgba(255,255,255,0.8)", fontSize: 13, marginTop: 4 }}>{eventTitle}</div>
+            </div>
+            <div style={{ padding: "0 0 16px" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 15 }}>
+                <tbody>
+                  <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                    <td style={{ padding: "14px 20px", color: C.muted, fontWeight: 600, width: "35%", background: "#F8FAFC" }}>部門</td>
+                    <td style={{ padding: "14px 20px", fontWeight: 500 }}>{successData.department}</td>
+                  </tr>
+                  <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                    <td style={{ padding: "14px 20px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>報名人員</td>
+                    <td style={{ padding: "14px 20px", fontSize: 13, lineHeight: 1.8 }}>
+                      {successData.people.map((p, i) => <div key={i}>{p.name}　{p.phone}</div>)}
+                    </td>
+                  </tr>
+                  {items.map((item, i) => {
+                    const sel = successData.selections[item.id] || [];
+                    if (!sel.length) return null;
+                    const labels = sel.map(id => { const s = item.sessions.find(x => x.id === id); return s ? s.label : id; });
+                    const pal = paletteFor(i);
+                    return (
+                      <tr key={item.id} style={{ borderBottom: "1px solid #E2E8F0" }}>
+                        <td style={{ padding: "14px 20px", color: pal.color, fontWeight: 700, background: "#F8FAFC" }}>🎟️ {item.label}</td>
+                        <td style={{ padding: "14px 20px", fontSize: 13, lineHeight: 1.8 }}>
+                          {labels.map((l, j) => <div key={j}>{l}</div>)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ padding: "0 20px 20px" }}>
+              <div style={{ textAlign: "center", fontSize: 12, color: C.muted, marginBottom: 10 }}>📸 請自行截圖畫面留存</div>
+              <button onClick={() => setSuccessData(null)} style={{
+                width: "100%", background: `linear-gradient(135deg, ${C.primary}, #92400E)`,
+                color: "#fff", border: "none", borderRadius: 10, padding: "13px",
+                fontSize: 15, fontWeight: 700, cursor: "pointer" }}>確認</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div style={{ background: `linear-gradient(135deg, ${C.primary} 0%, #92400E 100%)`, color: "#fff", padding: "18px 14px 0" }}>
+        <div style={{ maxWidth: 700, margin: "0 auto" }}>
+          <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: 0.5 }}>{eventTitle}</div>
+          <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2, marginBottom: 16 }}>{eventSubtitle}</div>
+          <div style={{ display: "flex", gap: 2 }}>
+            {[["register", "📝 報名"], ["query", "🔍 查詢修改"], ["stats", "⚙️ 管理"]].map(([key, label]) => (
+              <button key={key} onClick={() => setTab(key)} style={{
+                background: tab === key ? "#fff" : "transparent",
+                color: tab === key ? C.primary : "rgba(255,255,255,0.8)",
+                border: "none", borderRadius: "8px 8px 0 0",
+                padding: "9px 18px", fontWeight: tab === key ? 700 : 500,
+                fontSize: 13, cursor: "pointer" }}>{label}</button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div style={{ maxWidth: 700, margin: "0 auto", padding: "20px 14px 48px" }}>
+
+        {/* ── 報名 ── */}
+        {tab === "register" && (
+          <div>
+            {eventDescription && !editId && (
+              <Card style={{ borderLeft: `4px solid ${C.primary}`, background: C.primaryLight }}>
+                <div style={{ fontWeight: 700, fontSize: 13, color: C.primary, marginBottom: 6 }}>📣 活動說明</div>
+                <div style={{ fontSize: 13, color: C.text, lineHeight: 1.8, whiteSpace: "pre-line" }}>{eventDescription}</div>
+              </Card>
+            )}
+            {!isOpen && !editId ? (
+              <Card>
+                <div style={{ textAlign: "center", padding: "32px 0" }}>
+                  <div style={{ fontSize: 48, marginBottom: 12 }}>🔒</div>
+                  <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>
+                    {countdown.type === "pending" ? "報名尚未開放" : "報名已截止"}
+                  </div>
+                  <div style={{ fontSize: 13,
+                    color: countdown.type === "pending" ? C.primary : C.danger,
+                    background: countdown.type === "pending" ? C.primaryLight : "#FEF2F2",
+                    borderRadius: 8, padding: "10px 16px", display: "inline-block" }}>
+                    {countdown.type === "pending" ? "⏰" : "🔴"} {countdown.text}
+                  </div>
+                </div>
+              </Card>
+            ) : items.length === 0 && !editId ? (
+              <Card>
+                <div style={{ textAlign: "center", padding: "32px 0", color: C.muted }}>
+                  <div style={{ fontSize: 48, marginBottom: 12 }}>🎟️</div>
+                  目前尚未設定任何報名場次，請聯絡管理員在後台新增
+                </div>
+              </Card>
+            ) : (
+              <>
+                {!editId && (
+                  <div style={{ background: "#F0FDF4", border: "1px solid #BBF7D0", borderRadius: 10, padding: "10px 16px", marginBottom: 14, fontSize: 13, color: C.success }}>
+                    🟢 {countdown.text}
+                  </div>
+                )}
+                {editId && (
+                  <div style={{ background: "#FFFBEB", border: `1px solid ${C.warning}`, borderRadius: 8, padding: "10px 14px", marginBottom: 12, fontSize: 13, color: C.warning, fontWeight: 600 }}>
+                    ✏️ 編輯模式
+                  </div>
+                )}
+
+                <Card title="基本資料">
+                  <FieldRow label="部門 *" error={errors.department}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
+                      {DEPARTMENTS.map(d => (
+                        <PillBtn key={d} active={form.department === d} color={C.primary}
+                          onClick={() => setForm(p => ({ ...p, department: d }))}>{d}</PillBtn>
+                      ))}
+                    </div>
+                  </FieldRow>
+                  {maxGroupSize > 1 && (
+                    <FieldRow label="報名人數（含本人）">
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
+                        {Array.from({ length: maxGroupSize }, (_, i) => i + 1).map(n => (
+                          <PillBtn key={n} active={form.peopleCount === n} color={C.primary}
+                            onClick={() => setPeopleCount(n)}>{n} 人</PillBtn>
+                        ))}
+                      </div>
+                    </FieldRow>
+                  )}
+                  {errors.people && (
+                    <div style={{ color: C.danger, fontSize: 12, marginBottom: 8 }}>{errors.people}</div>
+                  )}
+                  {form.people.slice(0, form.peopleCount).map((p, i) => (
+                    <div key={i} style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                      <input value={p.name} onChange={e => updatePerson(i, "name", e.target.value)}
+                        placeholder={form.peopleCount > 1 ? `第${i + 1}位姓名` : "請輸入姓名"}
+                        style={{ ...inputSt(), flex: 1 }} />
+                      <input value={p.phone} onChange={e => updatePerson(i, "phone", e.target.value)}
+                        placeholder="09xxxxxxxx" style={{ ...inputSt(), flex: 1 }} />
+                    </div>
+                  ))}
+                </Card>
+
+                {errors.general && (
+                  <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 8, padding: "10px 14px", marginBottom: 14, color: C.danger, fontSize: 13, fontWeight: 600 }}>
+                    ⚠️ {errors.general}
+                  </div>
+                )}
+
+                {items.map((item, idx) => {
+                  const pal = paletteFor(idx);
+                  const selected = form.selections[item.id] || [];
+                  return (
+                    <Card key={item.id} style={{ borderTop: `3px solid ${pal.color}` }}>
+                      <div style={{ marginBottom: 10 }}>
+                        <span style={{ fontWeight: 700, fontSize: 15, color: pal.color }}>🎟️ {item.label}</span>
+                        {item.venue && <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>📍 {item.venue}</div>}
+                        {item.maxSelect === 1 && <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>（本場僅能擇一場次）</div>}
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                        {item.sessions.map(s => {
+                          const cnt = getCount(s.id);
+                          const remain = s.capacity - cnt;
+                          const on = selected.includes(s.id);
+                          const full = remain < form.peopleCount && !on;
+                          return (
+                            <button key={s.id} onClick={() => !full && toggleSession(item, s.id)}
+                              disabled={full}
+                              style={{
+                                display: "flex", alignItems: "center", width: "100%", textAlign: "left",
+                                background: on ? pal.light : "#F8FAFC",
+                                border: `1.5px solid ${on ? pal.color : C.border}`,
+                                borderRadius: 8, padding: "8px 12px",
+                                cursor: full ? "not-allowed" : "pointer",
+                                opacity: full ? 0.45 : 1, gap: 8,
+                              }}>
+                              <span style={{ flex: 1, fontSize: 13 }}>{s.label}</span>
+                              <span style={{ fontSize: 11, color: full ? C.danger : C.muted }}>
+                                {cnt}/{s.capacity}{full ? " 名額不足" : ""}
+                              </span>
+                              {on && <span style={{ color: pal.color, fontWeight: 700, fontSize: 12 }}>✓</span>}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </Card>
+                  );
+                })}
+
+                <button onClick={submitForm} disabled={loading} style={{
+                  width: "100%", background: loading ? C.muted : `linear-gradient(135deg, ${C.primary}, #92400E)`,
+                  color: "#fff", border: "none", borderRadius: 10, padding: "14px",
+                  fontSize: 16, fontWeight: 700, cursor: loading ? "not-allowed" : "pointer",
+                  boxShadow: "0 3px 10px rgba(29,78,216,0.35)", marginTop: 4,
+                }}>
+                  {loading ? "⏳ 送出中..." : (editId ? "✓ 確認更新" : "✓ 送出報名")}
+                </button>
+                {editId && (
+                  <button onClick={() => { setEditId(null); setForm(emptyForm()); setErrors({}); }}
+                    style={{ width: "100%", background: "#fff", color: C.muted, border: `1.5px solid ${C.border}`,
+                      borderRadius: 10, padding: "12px", fontSize: 14, cursor: "pointer", marginTop: 8 }}>
+                    取消編輯
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* ── 查詢修改 ── */}
+        {tab === "query" && (
+          <div>
+            <Card>
+              <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>🔍 查詢我的報名</div>
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 16 }}>輸入報名時第一位報名人的姓名及部門查詢（報名截止後仍可查詢）</div>
+              <FieldRow label="姓名" error={queryError}>
+                <input value={queryName} onChange={e => { setQueryName(e.target.value); setQueryError(""); }}
+                  onKeyDown={e => e.key === "Enter" && handleQuery()}
+                  placeholder="請輸入報名時的姓名" style={inputSt(queryError)} />
+              </FieldRow>
+              <FieldRow label="部門">
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
+                  {DEPARTMENTS.map(d => (
+                    <PillBtn key={d} active={queryDept === d} color={C.primary}
+                      onClick={() => setQueryDept(d)}>{d}</PillBtn>
+                  ))}
+                </div>
+              </FieldRow>
+              <button onClick={handleQuery} disabled={queryLoading} style={{
+                width: "100%", background: C.primary, color: "#fff", border: "none",
+                borderRadius: 8, padding: "11px", fontWeight: 700, fontSize: 14,
+                cursor: queryLoading ? "not-allowed" : "pointer", marginTop: 4
+              }}>{queryLoading ? "查詢中..." : "🔍 查詢"}</button>
+            </Card>
+
+            {queryResult && (
+              <Card>
+                <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 12, color: C.primary }}>📋 報名紀錄</div>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
+                  <tbody>
+                    <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                      <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, width: "35%", background: "#F8FAFC" }}>部門</td>
+                      <td style={{ padding: "12px 16px" }}>{queryResult.department}</td>
+                    </tr>
+                    <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                      <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>報名人員</td>
+                      <td style={{ padding: "12px 16px", fontSize: 13, lineHeight: 1.8 }}>
+                        {queryResult.people.map((p, i) => <div key={i}>{p.name}　{p.phone}</div>)}
+                      </td>
+                    </tr>
+                    <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                      <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>報名場次</td>
+                      <td style={{ padding: "12px 16px", fontSize: 13, lineHeight: 1.8 }}>
+                        {queryResult.selectionsSummary
+                          ? queryResult.selectionsSummary.split("；").map((l, i) => <div key={i}>{l}</div>)
+                          : <span style={{ color: C.muted }}>無</span>}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                {isOpen ? (
+                  <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+                    <button onClick={() => startEdit(queryResult)} style={{
+                      flex: 1, background: C.primary, color: "#fff", border: "none",
+                      borderRadius: 8, padding: "12px", fontWeight: 700, fontSize: 14, cursor: "pointer"
+                    }}>✏️ 修改報名</button>
+                    <button onClick={() => setConfirmDelete(queryResult.id)} style={{
+                      flex: 1, background: "#FEF2F2", color: C.danger, border: `1.5px solid #FECACA`,
+                      borderRadius: 8, padding: "12px", fontWeight: 700, fontSize: 14, cursor: "pointer"
+                    }}>🗑️ 取消報名</button>
+                  </div>
+                ) : (
+                  <div style={{ marginTop: 16, textAlign: "center", fontSize: 12, color: C.muted,
+                    background: "#F8FAFC", border: `1px solid ${C.border}`, borderRadius: 8, padding: "8px 12px" }}>
+                    🔒 報名已截止，僅供查詢，無法修改或取消
+                  </div>
+                )}
+              </Card>
+            )}
+
+            {confirmDelete && (
+              <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex",
+                alignItems: "center", justifyContent: "center", zIndex: 999 }}>
+                <div style={{ background: "#fff", borderRadius: 14, padding: 28, width: 280, boxShadow: "0 8px 32px rgba(0,0,0,0.18)" }}>
+                  <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 6 }}>確認取消報名？</div>
+                  <div style={{ fontSize: 13, color: C.muted, marginBottom: 20 }}>此操作無法復原</div>
+                  <div style={{ display: "flex", gap: 10 }}>
+                    <button onClick={() => setConfirmDelete(null)} style={{ flex: 1, background: C.bg, border: "none", borderRadius: 8, padding: 10, cursor: "pointer" }}>返回</button>
+                    <button onClick={async () => {
+                      await deleteReg(confirmDelete);
+                      setQueryResult(null);
+                      setQueryName("");
+                      setTab("query");
+                    }} style={{ flex: 1, background: C.danger, color: "#fff", border: "none", borderRadius: 8, padding: 10, fontWeight: 700, cursor: "pointer" }}>確認取消</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── 管理 ── */}
+        {tab === "stats" && (
+          <div>
+            {!adminUnlocked ? (
+              <div style={{ display: "flex", justifyContent: "center", alignItems: "center", minHeight: 300 }}>
+                <Card style={{ width: "100%", maxWidth: 340, textAlign: "center" }}>
+                  <div style={{ fontSize: 40, marginBottom: 8 }}>🔐</div>
+                  <div style={{ fontWeight: 700, fontSize: 17, marginBottom: 4 }}>管理者專區</div>
+                  <div style={{ fontSize: 13, color: C.muted, marginBottom: 20 }}>請輸入管理者密碼</div>
+                  <input type="password" value={pwInput}
+                    onChange={e => { setPwInput(e.target.value); setPwError(""); }}
+                    onKeyDown={e => e.key === "Enter" && handleUnlock()}
+                    placeholder="輸入密碼" autoFocus
+                    style={{ ...inputSt(pwError), marginBottom: 8, textAlign: "center", letterSpacing: 4 }} />
+                  {pwError && <div style={{ color: C.danger, fontSize: 12, marginBottom: 8 }}>{pwError}</div>}
+                  <button onClick={handleUnlock} style={{
+                    width: "100%", background: `linear-gradient(135deg, ${C.primary}, #92400E)`,
+                    color: "#fff", border: "none", borderRadius: 8, padding: "11px",
+                    fontSize: 15, fontWeight: 700, cursor: "pointer",
+                  }}>進入管理後台</button>
+                </Card>
+              </div>
+            ) : (
+              <div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+                  <span style={{ fontSize: 13, color: C.success, fontWeight: 600 }}>✅ 管理者已登入</span>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button onClick={() => setShowChangePw(true)} style={{
+                      background: "#fff", color: C.primary, border: `1.5px solid ${C.border}`,
+                      borderRadius: 7, padding: "5px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+                    }}>🔑 修改密碼</button>
+                    <button onClick={() => setAdminUnlocked(false)} style={{
+                      background: "#fff", color: C.muted, border: `1.5px solid ${C.border}`,
+                      borderRadius: 7, padding: "5px 12px", fontSize: 12, cursor: "pointer",
+                    }}>登出</button>
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+                  {[["status", "📅 活動狀態"], ["items", "🎟️ 場次設定"], ["records", "📋 報名紀錄"]].map(([key, label]) => (
+                    <button key={key} onClick={() => setAdminTab(key)} style={{
+                      background: adminTab === key ? C.primary : "#fff",
+                      color: adminTab === key ? "#fff" : C.muted,
+                      border: `1.5px solid ${adminTab === key ? C.primary : C.border}`,
+                      borderRadius: 8, padding: "8px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer",
+                    }}>{label}</button>
+                  ))}
+                </div>
+
+                {adminTab === "status" && (
+                  <div>
+                    <Card style={{ background: "#F0FDF4", border: "1px solid #BBF7D0" }}>
+                      <div style={{ fontWeight: 700, fontSize: 14, color: C.success, marginBottom: 8 }}>📋 目前狀態</div>
+                      <div style={{ fontSize: 13, color: C.text, lineHeight: 1.9 }}>
+                        • 開放／截止時間可在下方直接設定，會儲存到 Google Sheet，所有裝置都會同步生效<br/>
+                        • 管理員也可以用「手動開關」隨時強制關閉報名
+                      </div>
+                      <div style={{ marginTop: 10, fontSize: 13,
+                        color: countdown.type === "open" ? C.success : countdown.type === "closed" ? C.danger : C.primary,
+                        background: countdown.type === "open" ? "#dcfce7" : countdown.type === "closed" ? "#FEF2F2" : C.primaryLight,
+                        borderRadius: 6, padding: "8px 12px" }}>
+                        {countdown.type === "open" ? "🟢" : countdown.type === "closed" ? "🔴" : "⏰"} {countdown.text}
+                      </div>
+                    </Card>
+
+                    <Card title="設定活動名稱">
+                      <FieldRow label="活動標題（顯示在頁首大標題）" error={infoError}>
+                        <input value={infoInput.title}
+                          onChange={e => { setInfoInput(p => ({ ...p, title: e.target.value })); setInfoError(""); }}
+                          placeholder="例如：尾牙電影報名" style={inputSt(infoError)} />
+                      </FieldRow>
+                      <FieldRow label="頁首副標">
+                        <input value={infoInput.subtitle}
+                          onChange={e => setInfoInput(p => ({ ...p, subtitle: e.target.value }))}
+                          placeholder="例如：請選擇你要報名的場次" style={inputSt()} />
+                      </FieldRow>
+                      <FieldRow label="活動說明（顯示在報名表單最上方，可換行）">
+                        <textarea value={infoInput.description}
+                          onChange={e => setInfoInput(p => ({ ...p, description: e.target.value }))}
+                          rows={4}
+                          placeholder="活動時間、地點、注意事項等"
+                          style={{ ...inputSt(), resize: "vertical" }} />
+                      </FieldRow>
+                      <button onClick={handleSaveEventInfo} disabled={infoSaving} style={{
+                        width: "100%", background: infoSaving ? C.muted : C.primary,
+                        color: "#fff", border: "none", borderRadius: 8, padding: "11px",
+                        fontWeight: 700, fontSize: 14, cursor: infoSaving ? "not-allowed" : "pointer",
+                      }}>{infoSaving ? "儲存中..." : "💾 儲存名稱設定"}</button>
+                    </Card>
+
+                    <Card title="設定開放／截止時間">
+                      <FieldRow label="開放時間">
+                        <input type="datetime-local" value={timeInput.open}
+                          onChange={e => { setTimeInput(p => ({ ...p, open: e.target.value })); setTimeError(""); }}
+                          style={inputSt(timeError)} />
+                      </FieldRow>
+                      <FieldRow label="截止時間" error={timeError}>
+                        <input type="datetime-local" value={timeInput.close}
+                          onChange={e => { setTimeInput(p => ({ ...p, close: e.target.value })); setTimeError(""); }}
+                          style={inputSt(timeError)} />
+                      </FieldRow>
+                      <button onClick={handleSaveEventTimes} disabled={timeSaving} style={{
+                        width: "100%", background: timeSaving ? C.muted : C.primary,
+                        color: "#fff", border: "none", borderRadius: 8, padding: "11px",
+                        fontWeight: 700, fontSize: 14, cursor: timeSaving ? "not-allowed" : "pointer",
+                      }}>{timeSaving ? "儲存中..." : "💾 儲存時間設定"}</button>
+                    </Card>
+
+                    <Card title="手動開關">
+                      <button onClick={() => setManualClosed(v => !v)} style={{
+                        width: "100%", background: manualClosed ? C.success : C.danger,
+                        color: "#fff", border: "none", borderRadius: 8, padding: "12px",
+                        fontWeight: 700, fontSize: 14, cursor: "pointer",
+                      }}>
+                        {manualClosed ? "✅ 重新開放報名" : "🚫 手動關閉報名"}
+                      </button>
+                      <div style={{ fontSize: 11, color: C.muted, marginTop: 8 }}>※ 此開關僅儲存在本機瀏覽器，只對目前這台裝置生效</div>
+                    </Card>
+                  </div>
+                )}
+
+                {adminTab === "items" && (
+                  <div>
+                    <Card title="每次報名人數上限">
+                      <FieldRow label="一次最多可以帶幾人一起報名（含本人，建議 1～3）" error={groupSizeError}>
+                        <input type="number" min="1" value={groupSizeInput}
+                          onChange={e => { setGroupSizeInput(e.target.value); setGroupSizeError(""); }}
+                          style={inputSt(groupSizeError)} />
+                      </FieldRow>
+                      <button onClick={handleSaveGroupSize} disabled={groupSizeSaving} style={{
+                        width: "100%", background: groupSizeSaving ? C.muted : C.primary,
+                        color: "#fff", border: "none", borderRadius: 8, padding: "11px",
+                        fontWeight: 700, fontSize: 14, cursor: groupSizeSaving ? "not-allowed" : "pointer",
+                      }}>{groupSizeSaving ? "儲存中..." : "💾 儲存人數上限"}</button>
+                    </Card>
+
+                    <Card title="場次設定">
+                      {itemsDraft.length === 0 && (
+                        <div style={{ fontSize: 13, color: C.muted, marginBottom: 12, textAlign: "center", padding: "16px 0" }}>
+                          尚未新增任何活動，請點選下方「新增活動」開始設定
+                        </div>
+                      )}
+                      {itemsDraft.map((item, idx) => {
+                        const pal = paletteFor(idx);
+                        return (
+                          <div key={item.id} style={{ border: `1.5px solid ${pal.color}33`, borderRadius: 10, padding: 14, marginBottom: 14, background: pal.light }}>
+                            <FieldRow label="活動名稱">
+                              <input value={item.label} onChange={e => updateDraftItem(item.id, "label", e.target.value)}
+                                placeholder="例如：電影 A／部門聚餐" style={inputSt()} />
+                            </FieldRow>
+                            <FieldRow label="地點（選填）">
+                              <input value={item.venue} onChange={e => updateDraftItem(item.id, "venue", e.target.value)}
+                                placeholder="場地地址或說明" style={inputSt()} />
+                            </FieldRow>
+                            <FieldRow label="場次選擇方式">
+                              <div style={{ display: "flex", gap: 7 }}>
+                                <PillBtn active={Number(item.maxSelect) === 1} color={pal.color}
+                                  onClick={() => updateDraftItem(item.id, "maxSelect", 1)}>單選一場</PillBtn>
+                                <PillBtn active={Number(item.maxSelect) !== 1} color={pal.color}
+                                  onClick={() => updateDraftItem(item.id, "maxSelect", 99)}>可複選多場</PillBtn>
+                              </div>
+                            </FieldRow>
+                            <div style={{ fontSize: 12, fontWeight: 600, color: C.muted, marginBottom: 8 }}>場次列表（場次名稱／名額上限）</div>
+                            {item.sessions.map(s => (
+                              <div key={s.id} style={{ display: "flex", gap: 8, marginBottom: 8, alignItems: "center" }}>
+                                <input value={s.label} onChange={e => updateDraftSession(item.id, s.id, "label", e.target.value)}
+                                  placeholder="例如：12/20（六）19:00 場" style={{ ...inputSt(), flex: 2 }} />
+                                <input type="number" min="0" value={s.capacity}
+                                  onChange={e => updateDraftSession(item.id, s.id, "capacity", e.target.value)}
+                                  placeholder="名額" style={{ ...inputSt(), flex: 1 }} />
+                                <SmallBtn color={C.danger} bg="#FEF2F2" onClick={() => removeDraftSession(item.id, s.id)}>刪除</SmallBtn>
+                              </div>
+                            ))}
+                            <button onClick={() => addDraftSession(item.id)} style={{
+                              background: "#fff", color: pal.color, border: `1.5px solid ${pal.color}`,
+                              borderRadius: 7, padding: "6px 14px", fontSize: 12, fontWeight: 600, cursor: "pointer", marginTop: 4,
+                            }}>+ 新增場次</button>
+                            <div style={{ marginTop: 12, textAlign: "right" }}>
+                              <SmallBtn color={C.danger} bg="#FEF2F2" onClick={() => removeDraftItem(item.id)}>🗑️ 刪除此活動</SmallBtn>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      <button onClick={addDraftItem} style={{
+                        width: "100%", background: "#fff", color: C.primary, border: `1.5px dashed ${C.primary}`,
+                        borderRadius: 8, padding: "11px", fontWeight: 700, fontSize: 14, cursor: "pointer", marginBottom: 12,
+                      }}>+ 新增活動</button>
+                      {itemsError && <div style={{ color: C.danger, fontSize: 12, marginBottom: 10 }}>{itemsError}</div>}
+                      <button onClick={handleSaveItems} disabled={itemsSaving} style={{
+                        width: "100%", background: itemsSaving ? C.muted : C.primary,
+                        color: "#fff", border: "none", borderRadius: 8, padding: "12px",
+                        fontWeight: 700, fontSize: 14, cursor: itemsSaving ? "not-allowed" : "pointer",
+                      }}>{itemsSaving ? "儲存中..." : "💾 儲存場次設定"}</button>
+                    </Card>
+                  </div>
+                )}
+
+                {adminTab === "records" && (
+                  <div>
+                    <Card style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                      <span style={{ fontWeight: 600, fontSize: 14 }}>報名紀錄</span>
+                      <span style={{ marginLeft: "auto", fontSize: 13, color: C.muted }}>{regs.length} 筆</span>
+                    </Card>
+                    {regs.length === 0 ? (
+                      <Card><div style={{ textAlign: "center", color: C.muted, padding: "24px 0" }}>尚無報名紀錄</div></Card>
+                    ) : regs.map(r => (
+                      <Card key={r.id}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                          <div>
+                            <span style={{ fontWeight: 700, fontSize: 15 }}>{r.peopleSummary}</span>
+                            <span style={{ marginLeft: 8, background: C.primaryLight, color: C.primary,
+                              borderRadius: 5, padding: "2px 8px", fontSize: 11, fontWeight: 600 }}>{r.department}</span>
+                            <span style={{ marginLeft: 6, background: "#F1F5F9", color: C.muted,
+                              borderRadius: 5, padding: "2px 8px", fontSize: 11, fontWeight: 600 }}>{r.peopleCount} 人</span>
+                          </div>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <SmallBtn color={C.primary} bg={C.primaryLight} onClick={() => startEdit(r)}>編輯</SmallBtn>
+                            <SmallBtn color={C.danger} bg="#FEF2F2" onClick={() => setConfirmDelete(r.id)}>刪除</SmallBtn>
+                          </div>
+                        </div>
+                        <div style={{ fontSize: 12, color: C.muted, marginTop: 4 }}>
+                          {r.people.map(p => p.phone).filter(Boolean).join("、")} · {r.createdAt}
+                        </div>
+                        {r.selectionsSummary && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 8 }}>
+                            {r.selectionsSummary.split("；").map((l, i) => (
+                              <span key={i} style={{ background: C.primaryLight, color: C.primary, borderRadius: 5, padding: "2px 8px", fontSize: 11 }}>
+                                🎟️ {l}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </Card>
+                    ))}
+                    {confirmDelete && (
+                      <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex",
+                        alignItems: "center", justifyContent: "center", zIndex: 999 }}>
+                        <div style={{ background: "#fff", borderRadius: 14, padding: 28, width: 280, boxShadow: "0 8px 32px rgba(0,0,0,0.18)" }}>
+                          <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 6 }}>確認刪除？</div>
+                          <div style={{ fontSize: 13, color: C.muted, marginBottom: 20 }}>此操作無法復原</div>
+                          <div style={{ display: "flex", gap: 10 }}>
+                            <button onClick={() => setConfirmDelete(null)} style={{ flex: 1, background: C.bg, border: "none", borderRadius: 8, padding: 10, cursor: "pointer" }}>返回</button>
+                            <button onClick={() => deleteReg(confirmDelete)} style={{ flex: 1, background: C.danger, color: "#fff", border: "none", borderRadius: 8, padding: 10, fontWeight: 700, cursor: "pointer" }}>確認刪除</button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {showChangePw && (
+                  <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", display: "flex",
+                    alignItems: "center", justifyContent: "center", zIndex: 999 }}>
+                    <div style={{ background: "#fff", borderRadius: 14, padding: 24, width: 320, boxShadow: "0 8px 32px rgba(0,0,0,0.18)" }}>
+                      <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 14 }}>修改管理者密碼</div>
+                      <FieldRow label="新密碼">
+                        <input type="password" value={newPw} onChange={e => { setNewPw(e.target.value); setChangePwError(""); }} style={inputSt(changePwError)} />
+                      </FieldRow>
+                      <FieldRow label="確認新密碼" error={changePwError}>
+                        <input type="password" value={confirmPw} onChange={e => { setConfirmPw(e.target.value); setChangePwError(""); }} style={inputSt(changePwError)} />
+                      </FieldRow>
+                      <div style={{ display: "flex", gap: 10, marginTop: 10 }}>
+                        <button onClick={() => { setShowChangePw(false); setNewPw(""); setConfirmPw(""); setChangePwError(""); }}
+                          style={{ flex: 1, background: C.bg, border: "none", borderRadius: 8, padding: 10, cursor: "pointer" }}>取消</button>
+                        <button onClick={handleChangePw}
+                          style={{ flex: 1, background: C.primary, color: "#fff", border: "none", borderRadius: 8, padding: 10, fontWeight: 700, cursor: "pointer" }}>確認修改</button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Card({ title, children, style }) {
+  return (
+    <div style={{ background: C.card, borderRadius: 12, padding: 16, marginBottom: 14,
+      boxShadow: "0 1px 3px rgba(0,0,0,0.06)", ...style }}>
+      {title && <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 12, color: C.text }}>{title}</div>}
+      {children}
+    </div>
+  );
+}
+function FieldRow({ label, error, children }) {
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: C.muted, marginBottom: 6 }}>{label}</div>
+      {children}
+      {error && <div style={{ color: C.danger, fontSize: 12, marginTop: 4 }}>{error}</div>}
+    </div>
+  );
+}
+function PillBtn({ active, color, onClick, children }) {
+  return (
+    <button onClick={onClick} style={{
+      background: active ? color : "#F1F5F9", color: active ? "#fff" : C.muted,
+      border: `1.5px solid ${active ? color : C.border}`, borderRadius: 20,
+      padding: "7px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer",
+    }}>{children}</button>
+  );
+}
+function SmallBtn({ color, bg, onClick, children }) {
+  return (
+    <button onClick={onClick} style={{
+      background: bg, color, border: "none", borderRadius: 6,
+      padding: "5px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer",
+    }}>{children}</button>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
