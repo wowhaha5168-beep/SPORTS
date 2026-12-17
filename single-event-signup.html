@@ -439,11 +439,12 @@ function App() {
         const result = await apiCall({ action: "updateReg", id: editId, ...payload });
         if (result.error) { showToast(result.error, "error"); setLoading(false); return; }
         showToast("已更新報名資料 ✓"); setEditId(null);
+        setSuccessData({ ...payload, isUpdate: true });
       } else {
         const result = await apiCall({ action: "addReg", ...payload });
         if (result.error) { showToast(result.error, "error"); setLoading(false); return; }
         showToast("報名成功！✓");
-        setSuccessData(payload);
+        setSuccessData({ ...payload, isUpdate: false });
       }
       await loadRegsFromSheet();
       setForm(emptyForm()); setErrors({});
@@ -519,7 +520,7 @@ function App() {
             boxShadow: "0 8px 32px rgba(0,0,0,0.2)", overflow: "hidden" }}>
             <div style={{ background: `linear-gradient(135deg, ${C.primary}, #92400E)`, padding: "20px 24px", textAlign: "center" }}>
               <div style={{ fontSize: 48, marginBottom: 8 }}>✅</div>
-              <div style={{ color: "#fff", fontWeight: 800, fontSize: 20 }}>報名成功！</div>
+              <div style={{ color: "#fff", fontWeight: 800, fontSize: 20 }}>{successData.isUpdate ? "更新成功！" : "報名成功！"}</div>
               <div style={{ color: "rgba(255,255,255,0.8)", fontSize: 13, marginTop: 4 }}>{eventTitle}</div>
             </div>
             <div style={{ padding: "0 0 16px" }}>
