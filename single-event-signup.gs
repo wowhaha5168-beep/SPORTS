@@ -239,7 +239,7 @@ function addReg(data) {
   const rows = sheet.getDataRange().getValues();
   const nicknameCol = rows[0].indexOf("暱稱");
 
-  const dup = rows.slice(1).some(r => r[nicknameCol] === nickname);
+  const dup = rows.slice(1).some(r => String(r[nicknameCol]) === nickname);
   if (dup) return res({ error: "此暱稱已報名過" });
 
   const id = new Date().getTime().toString();

@@ -376,7 +376,7 @@ function App() {
           let selections = {}; try { selections = JSON.parse(r["場次(JSON)"] || "{}"); } catch {}
           return {
             id: r["ID"], department: r["部門"],
-            nickname: r["暱稱"] || "", phone: r["手機"] || "",
+            nickname: String(r["暱稱"] ?? ""), phone: String(r["手機"] ?? ""),
             peopleCount: parseInt(r["人數"], 10) || 1,
             selections, selectionsSummary: r["場次摘要"] || "",
             createdAt: r["報名時間"],
@@ -476,7 +476,7 @@ function App() {
         let selections = {}; try { selections = JSON.parse(r["場次(JSON)"] || "{}"); } catch {}
         return {
           id: r["ID"], department: r["部門"],
-          nickname: r["暱稱"] || "", phone: r["手機"] || "",
+          nickname: String(r["暱稱"] ?? ""), phone: String(r["手機"] ?? ""),
           peopleCount: parseInt(r["人數"], 10) || 1,
           selections, selectionsSummary: r["場次摘要"] || "",
           createdAt: r["報名時間"],
