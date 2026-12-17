@@ -429,8 +429,8 @@ function App() {
     setLoading(true);
     const payload = {
       department: form.department,
-      nickname: form.nickname.trim(),
-      phone: form.phone.trim(),
+      nickname: String(form.nickname || "").trim(),
+      phone: String(form.phone || "").trim(),
       peopleCount: form.peopleCount,
       selections: form.selections,
     };
