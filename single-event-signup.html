@@ -720,7 +720,7 @@ function App() {
                   fontSize: 16, fontWeight: 700, cursor: loading ? "not-allowed" : "pointer",
                   boxShadow: "0 3px 10px rgba(29,78,216,0.35)", marginTop: 4,
                 }}>
-                  {loading ? "⏳ 送出中..." : (editId ? "✓ 確認更新" : "✓ 送出報名")}
+                  {loading ? "⏳ 載入中..." : (editId ? "✓ 確認更新" : "✓ 送出報名")}
                 </button>
                 {editId && (
                   <button onClick={() => { setEditId(null); setForm(emptyForm()); setErrors({}); }}
