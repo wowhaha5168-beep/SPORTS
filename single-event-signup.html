@@ -641,10 +641,12 @@ function App() {
                     <input value={form.nickname} onChange={e => setForm(p => ({ ...p, nickname: e.target.value }))}
                       placeholder="請輸入暱稱" style={inputSt(errors.nickname)} />
                   </FieldRow>
-                  <FieldRow label={requirePhone ? "手機 *" : "手機（選填）"} error={errors.phone}>
-                    <input value={form.phone} onChange={e => setForm(p => ({ ...p, phone: e.target.value }))}
-                      placeholder="09xxxxxxxx" style={inputSt(errors.phone)} />
-                  </FieldRow>
+                  {requirePhone && (
+                    <FieldRow label="手機 *" error={errors.phone}>
+                      <input value={form.phone} onChange={e => setForm(p => ({ ...p, phone: e.target.value }))}
+                        placeholder="09xxxxxxxx" style={inputSt(errors.phone)} />
+                    </FieldRow>
+                  )}
                   <FieldRow label="部門 *" error={errors.department}>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
                       {DEPARTMENTS.map(d => (
