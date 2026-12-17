@@ -6,7 +6,7 @@
 // ======================================================
 
 // ⚠️ 請改成你自己的 Google Sheet ID（網址 /d/ 後面那一串）
-const SHEET_ID = "請填入你的GoogleSheetID";
+const SHEET_ID = "1VZ06TQkiw1jgZJWopg1TszSwphJ5AD2LTAq069ZpU2g";
 
 const SUMMARY_SHEET_NAME = "總表";
 
@@ -62,6 +62,8 @@ function handleAction(data) {
   if (action === "saveGroupSize")   return saveGroupSize(data.maxGroupSize);
   if (action === "getItemsConfig")  return getItemsConfig();
   if (action === "saveItemsConfig") return saveItemsConfig(data.items);
+  if (action === "getRequirePhone")  return getRequirePhone();
+  if (action === "saveRequirePhone") return saveRequirePhone(data.requirePhone);
   return res({ error: "Unknown action" });
 }
 
@@ -70,7 +72,7 @@ function getSpreadsheet() { return SpreadsheetApp.openById(SHEET_ID); }
 // ──「設定」工作表欄位：
 // A1/B1=密碼, A2/B2=開放時間, A3/B3=截止時間,
 // A4/B4=活動標題, A5/B5=頁首副標, A6/B6=活動說明,
-// A7/B7=每次報名人數上限, A8/B8=場次設定(JSON) ──
+// A7/B7=每次報名人數上限, A8/B8=場次設定(JSON), A9/B9=是否必填手機 ──
 function ensureSettingsSheet(ss) {
   let sheet = ss.getSheetByName("設定");
   if (!sheet) {
@@ -86,8 +88,22 @@ function ensureSettingsSheet(ss) {
     sheet.getRange(7, 2).setValue(1);
     sheet.getRange(8, 1).setValue("items_config");
     sheet.getRange(8, 2).setValue("[]");
+    sheet.getRange(9, 1).setValue("require_phone");
+    sheet.getRange(9, 2).setValue(true);
   }
   return sheet;
+}
+
+function getRequirePhone() {
+  const sheet = ensureSettingsSheet(getSpreadsheet());
+  const v = sheet.getRange(9, 2).getValue();
+  return res({ requirePhone: v === "" || v === null ? true : !!v });
+}
+
+function saveRequirePhone(v) {
+  const sheet = ensureSettingsSheet(getSpreadsheet());
+  sheet.getRange(9, 2).setValue(!!v);
+  return res({ success: true });
 }
 
 function getPassword() {
@@ -162,12 +178,12 @@ function saveItemsConfig(items) {
   return res({ success: true });
 }
 
-// ──「總表」欄位：ID, 部門, 人數, 人員(JSON), 人員摘要, 場次(JSON), 場次摘要, 報名時間 ──
+// ──「總表」欄位：ID, 暱稱, 手機, 部門, 人數, 場次(JSON), 場次摘要, 報名時間 ──
 function ensureSummarySheet(ss) {
   let sheet = ss.getSheetByName(SUMMARY_SHEET_NAME);
   if (!sheet) {
     sheet = ss.insertSheet(SUMMARY_SHEET_NAME);
-    const headers = ["ID", "部門", "人數", "人員(JSON)", "人員摘要", "場次(JSON)", "場次摘要", "報名時間"];
+    const headers = ["ID", "暱稱", "手機", "部門", "人數", "場次(JSON)", "場次摘要", "報名時間"];
     sheet.appendRow(headers);
     formatHeader(sheet, 1, headers.length, "#D97706");
     sheet.setFrozenRows(1);
@@ -217,29 +233,22 @@ function addReg(data) {
   const ss = getSpreadsheet();
   const sheet = ensureSummarySheet(ss);
 
-  const people = data.people || [];
-  if (!people.length) return res({ error: "請至少填寫一位報名人資料" });
+  const nickname = (data.nickname || "").trim();
+  if (!nickname) return res({ error: "請填寫暱稱" });
 
   const rows = sheet.getDataRange().getValues();
-  const peopleCol = rows[0].indexOf("人員(JSON)");
-  const primaryName = people[0].name;
+  const nicknameCol = rows[0].indexOf("暱稱");
 
-  const dup = rows.slice(1).some(r => {
-    try {
-      const existing = JSON.parse(r[peopleCol] || "[]");
-      return existing[0] && existing[0].name === primaryName;
-    } catch (e) { return false; }
-  });
-  if (dup) return res({ error: "此姓名已報名過" });
+  const dup = rows.slice(1).some(r => r[nicknameCol] === nickname);
+  if (dup) return res({ error: "此暱稱已報名過" });
 
   const id = new Date().getTime().toString();
   const now = Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy/MM/dd HH:mm");
-  const peopleSummary = people.map(p => p.name).join("、");
+  const peopleCount = parseInt(data.peopleCount, 10) || 1;
   const selectionsSummary = buildSelectionsSummary(data.selections || {});
 
   sheet.appendRow([
-    id, data.department || "", people.length,
-    JSON.stringify(people), peopleSummary,
+    id, nickname, data.phone || "", data.department || "", peopleCount,
     JSON.stringify(data.selections || {}), selectionsSummary,
     now,
   ]);

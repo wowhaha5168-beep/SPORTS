@@ -55,7 +55,7 @@ const C = {
 };
 
 // ⚠️ 請改成你自己的 Google Apps Script 部署網址
-const SCRIPT_URL = "https://script.google.com/macros/s/REPLACE_WITH_YOUR_DEPLOYMENT_ID/exec";
+const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzXYlrMWXOPkUdWzsa5G_xyusR6c-GiNdpiEiExh09bdV0DizyH6l45IfE6SjKfgcfBKw/exec";
 const MANUAL_CLOSED_KEY = "event_manual_closed";
 
 // ============================================================
@@ -63,7 +63,7 @@ const MANUAL_CLOSED_KEY = "event_manual_closed";
 // ============================================================
 
 async function apiCall(payload) {
-  const readActions = ["getRegs", "getPassword", "getEventTimes", "getEventInfo", "getGroupSize", "getItemsConfig"];
+  const readActions = ["getRegs", "getPassword", "getEventTimes", "getEventInfo", "getGroupSize", "getItemsConfig", "getRequirePhone"];
   if (readActions.includes(payload.action)) {
     try {
       const params = new URLSearchParams({ data: JSON.stringify(payload) });
@@ -131,6 +131,14 @@ async function loadGroupSizeFromSheet() {
 }
 async function saveGroupSizeToSheet(n) { try { await apiCall({ action: "saveGroupSize", maxGroupSize: n }); } catch {} }
 
+async function loadRequirePhoneFromSheet() {
+  try {
+    const result = await apiCall({ action: "getRequirePhone" });
+    return result.requirePhone !== false;
+  } catch { return true; }
+}
+async function saveRequirePhoneToSheet(v) { try { await apiCall({ action: "saveRequirePhone", requirePhone: v }); } catch {} }
+
 async function loadItemsConfigFromSheet() {
   try {
     const result = await apiCall({ action: "getItemsConfig" });
@@ -169,7 +177,7 @@ function getCountdownInfo(now, manualClosed, openTimeDate, closeTimeDate) {
 }
 
 function emptyForm() {
-  return { department: "", peopleCount: 1, people: [{ name: "", phone: "" }], selections: {} };
+  return { department: "", nickname: "", phone: "", peopleCount: 1, selections: {} };
 }
 
 const inputSt = (err) => ({
@@ -230,6 +238,9 @@ function App() {
   const [itemsSaving, setItemsSaving] = useState(false);
   const [itemsError, setItemsError] = useState("");
 
+  const [requirePhone, setRequirePhone] = useState(true);
+  const [requirePhoneSaving, setRequirePhoneSaving] = useState(false);
+
   useEffect(() => { loadPasswordFromSheet().then(pw => setSheetPassword(pw)); }, []);
   useEffect(() => {
     loadEventTimesFromSheet().then(({ openTime, closeTime }) => {
@@ -251,6 +262,9 @@ function App() {
   }, []);
   useEffect(() => {
     loadItemsConfigFromSheet().then(list => { setItems(list); setItemsDraft(list); });
+  }, []);
+  useEffect(() => {
+    loadRequirePhoneFromSheet().then(v => setRequirePhone(v));
   }, []);
   useEffect(() => { saveManualClosed(manualClosed); }, [manualClosed]);
 
@@ -294,6 +308,14 @@ function App() {
     setMaxGroupSize(n);
     setGroupSizeSaving(false);
     showToast("每次報名人數上限已更新 ✓");
+  }
+
+  async function handleToggleRequirePhone(v) {
+    setRequirePhoneSaving(true);
+    await saveRequirePhoneToSheet(v);
+    setRequirePhone(v);
+    setRequirePhoneSaving(false);
+    showToast(v ? "已設為必填手機 ✓" : "已設為手機選填 ✓");
   }
 
   // ── 場次設定（草稿編輯） ──
@@ -351,13 +373,12 @@ function App() {
       const result = await apiCall({ action: "getRegs" });
       if (result.regs) {
         const parsed = result.regs.map(r => {
-          let people = []; try { people = JSON.parse(r["人員(JSON)"] || "[]"); } catch {}
           let selections = {}; try { selections = JSON.parse(r["場次(JSON)"] || "{}"); } catch {}
           return {
             id: r["ID"], department: r["部門"],
-            peopleCount: parseInt(r["人數"], 10) || people.length || 1,
-            people, selections,
-            peopleSummary: r["人員摘要"] || "", selectionsSummary: r["場次摘要"] || "",
+            nickname: r["暱稱"] || "", phone: r["手機"] || "",
+            peopleCount: parseInt(r["人數"], 10) || 1,
+            selections, selectionsSummary: r["場次摘要"] || "",
             createdAt: r["報名時間"],
           };
         });
@@ -374,19 +395,7 @@ function App() {
       return hit ? sum + (r.peopleCount || 1) : sum;
     }, 0);
   }
-  function setPeopleCount(n) {
-    setForm(prev => {
-      const people = prev.people.slice(0, n);
-      while (people.length < n) people.push({ name: "", phone: "" });
-      return { ...prev, peopleCount: n, people };
-    });
-  }
-  function updatePerson(idx, field, value) {
-    setForm(prev => {
-      const people = prev.people.map((p, i) => i === idx ? { ...p, [field]: value } : p);
-      return { ...prev, people };
-    });
-  }
+  function setPeopleCount(n) { setForm(prev => ({ ...prev, peopleCount: n })); }
   function toggleSession(item, sessionId) {
     setForm(prev => {
       const cur = prev.selections[item.id] || [];
@@ -406,8 +415,8 @@ function App() {
   function validate() {
     const e = {};
     if (!form.department) e.department = "請選擇部門";
-    const peopleOk = form.people.slice(0, form.peopleCount).every(p => String(p.name || "").trim() && String(p.phone || "").trim());
-    if (!peopleOk) e.people = "請完整填寫每位報名人的姓名與手機";
+    if (!String(form.nickname || "").trim()) e.nickname = "請填寫暱稱";
+    if (requirePhone && !String(form.phone || "").trim()) e.phone = "請填寫手機";
     if (items.length === 0) e.general = "目前尚未設定報名場次，請聯絡管理員";
     else {
       const hasAny = Object.values(form.selections).some(arr => arr && arr.length > 0);
@@ -420,7 +429,9 @@ function App() {
     setLoading(true);
     const payload = {
       department: form.department,
-      people: form.people.slice(0, form.peopleCount).map(p => ({ name: p.name.trim(), phone: p.phone.trim() })),
+      nickname: form.nickname.trim(),
+      phone: form.phone.trim(),
+      peopleCount: form.peopleCount,
       selections: form.selections,
     };
     try {
@@ -441,8 +452,7 @@ function App() {
   }
   function showToast(msg, type = "success") { setToast({ msg, type }); setTimeout(() => setToast(null), 3500); }
   function startEdit(r) {
-    const people = r.people && r.people.length ? r.people : [{ name: "", phone: "" }];
-    setForm({ department: r.department, peopleCount: r.peopleCount || people.length, people, selections: r.selections || {} });
+    setForm({ department: r.department, nickname: r.nickname || "", phone: r.phone || "", peopleCount: r.peopleCount || 1, selections: r.selections || {} });
     setEditId(r.id); setTab("register"); window.scrollTo(0, 0);
   }
   async function deleteReg(id) {
@@ -456,26 +466,25 @@ function App() {
     setLoading(false);
   }
   async function handleQuery() {
-    if (!queryName.trim()) { setQueryError("請輸入姓名"); return; }
+    if (!queryName.trim()) { setQueryError("請輸入暱稱"); return; }
     if (!queryDept) { setQueryError("請選擇部門"); return; }
     setQueryLoading(true); setQueryResult(null); setQueryError("");
     try {
       await loadRegsFromSheet();
       const result = await apiCall({ action: "getRegs" });
       const parsed = (result.regs || []).map(r => {
-        let people = []; try { people = JSON.parse(r["人員(JSON)"] || "[]"); } catch {}
         let selections = {}; try { selections = JSON.parse(r["場次(JSON)"] || "{}"); } catch {}
         return {
           id: r["ID"], department: r["部門"],
-          peopleCount: parseInt(r["人數"], 10) || people.length || 1,
-          people, selections,
-          peopleSummary: r["人員摘要"] || "", selectionsSummary: r["場次摘要"] || "",
+          nickname: r["暱稱"] || "", phone: r["手機"] || "",
+          peopleCount: parseInt(r["人數"], 10) || 1,
+          selections, selectionsSummary: r["場次摘要"] || "",
           createdAt: r["報名時間"],
         };
       });
-      const found = parsed.find(r => r.people[0] && r.people[0].name === queryName.trim() && r.department === queryDept);
+      const found = parsed.find(r => r.nickname === queryName.trim() && r.department === queryDept);
       if (found) setQueryResult(found);
-      else setQueryError("找不到符合的報名紀錄，請確認姓名與部門是否正確");
+      else setQueryError("找不到符合的報名紀錄，請確認暱稱與部門是否正確");
     } catch (e) { setQueryError("查詢失敗，請稍後再試"); }
     setQueryLoading(false);
   }
@@ -517,15 +526,25 @@ function App() {
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 15 }}>
                 <tbody>
                   <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
-                    <td style={{ padding: "14px 20px", color: C.muted, fontWeight: 600, width: "35%", background: "#F8FAFC" }}>部門</td>
+                    <td style={{ padding: "14px 20px", color: C.muted, fontWeight: 600, width: "35%", background: "#F8FAFC" }}>暱稱</td>
+                    <td style={{ padding: "14px 20px", fontWeight: 500 }}>{successData.nickname}</td>
+                  </tr>
+                  {successData.phone && (
+                    <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                      <td style={{ padding: "14px 20px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>手機</td>
+                      <td style={{ padding: "14px 20px", fontWeight: 500 }}>{successData.phone}</td>
+                    </tr>
+                  )}
+                  <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                    <td style={{ padding: "14px 20px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>部門</td>
                     <td style={{ padding: "14px 20px", fontWeight: 500 }}>{successData.department}</td>
                   </tr>
-                  <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
-                    <td style={{ padding: "14px 20px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>報名人員</td>
-                    <td style={{ padding: "14px 20px", fontSize: 13, lineHeight: 1.8 }}>
-                      {successData.people.map((p, i) => <div key={i}>{p.name}　{p.phone}</div>)}
-                    </td>
-                  </tr>
+                  {successData.peopleCount > 1 && (
+                    <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                      <td style={{ padding: "14px 20px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>報名人數</td>
+                      <td style={{ padding: "14px 20px", fontWeight: 500 }}>{successData.peopleCount} 人</td>
+                    </tr>
+                  )}
                   {items.map((item, i) => {
                     const sel = successData.selections[item.id] || [];
                     if (!sel.length) return null;
@@ -618,6 +637,14 @@ function App() {
                 )}
 
                 <Card title="基本資料">
+                  <FieldRow label="暱稱 *" error={errors.nickname}>
+                    <input value={form.nickname} onChange={e => setForm(p => ({ ...p, nickname: e.target.value }))}
+                      placeholder="請輸入暱稱" style={inputSt(errors.nickname)} />
+                  </FieldRow>
+                  <FieldRow label={requirePhone ? "手機 *" : "手機（選填）"} error={errors.phone}>
+                    <input value={form.phone} onChange={e => setForm(p => ({ ...p, phone: e.target.value }))}
+                      placeholder="09xxxxxxxx" style={inputSt(errors.phone)} />
+                  </FieldRow>
                   <FieldRow label="部門 *" error={errors.department}>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
                       {DEPARTMENTS.map(d => (
@@ -636,18 +663,6 @@ function App() {
                       </div>
                     </FieldRow>
                   )}
-                  {errors.people && (
-                    <div style={{ color: C.danger, fontSize: 12, marginBottom: 8 }}>{errors.people}</div>
-                  )}
-                  {form.people.slice(0, form.peopleCount).map((p, i) => (
-                    <div key={i} style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-                      <input value={p.name} onChange={e => updatePerson(i, "name", e.target.value)}
-                        placeholder={form.peopleCount > 1 ? `第${i + 1}位姓名` : "請輸入姓名"}
-                        style={{ ...inputSt(), flex: 1 }} />
-                      <input value={p.phone} onChange={e => updatePerson(i, "phone", e.target.value)}
-                        placeholder="09xxxxxxxx" style={{ ...inputSt(), flex: 1 }} />
-                    </div>
-                  ))}
                 </Card>
 
                 {errors.general && (
@@ -721,11 +736,11 @@ function App() {
           <div>
             <Card>
               <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>🔍 查詢我的報名</div>
-              <div style={{ fontSize: 12, color: C.muted, marginBottom: 16 }}>輸入報名時第一位報名人的姓名及部門查詢（報名截止後仍可查詢）</div>
-              <FieldRow label="姓名" error={queryError}>
+              <div style={{ fontSize: 12, color: C.muted, marginBottom: 16 }}>輸入報名時第一位報名人的暱稱及部門查詢（報名截止後仍可查詢）</div>
+              <FieldRow label="暱稱" error={queryError}>
                 <input value={queryName} onChange={e => { setQueryName(e.target.value); setQueryError(""); }}
                   onKeyDown={e => e.key === "Enter" && handleQuery()}
-                  placeholder="請輸入報名時的姓名" style={inputSt(queryError)} />
+                  placeholder="請輸入報名時的暱稱" style={inputSt(queryError)} />
               </FieldRow>
               <FieldRow label="部門">
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
@@ -748,15 +763,25 @@ function App() {
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
                   <tbody>
                     <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
-                      <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, width: "35%", background: "#F8FAFC" }}>部門</td>
+                      <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, width: "35%", background: "#F8FAFC" }}>暱稱</td>
+                      <td style={{ padding: "12px 16px" }}>{queryResult.nickname}</td>
+                    </tr>
+                    {queryResult.phone && (
+                      <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                        <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>手機</td>
+                        <td style={{ padding: "12px 16px" }}>{queryResult.phone}</td>
+                      </tr>
+                    )}
+                    <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                      <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>部門</td>
                       <td style={{ padding: "12px 16px" }}>{queryResult.department}</td>
                     </tr>
-                    <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
-                      <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>報名人員</td>
-                      <td style={{ padding: "12px 16px", fontSize: 13, lineHeight: 1.8 }}>
-                        {queryResult.people.map((p, i) => <div key={i}>{p.name}　{p.phone}</div>)}
-                      </td>
-                    </tr>
+                    {queryResult.peopleCount > 1 && (
+                      <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
+                        <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>報名人數</td>
+                        <td style={{ padding: "12px 16px" }}>{queryResult.peopleCount} 人</td>
+                      </tr>
+                    )}
                     <tr style={{ borderBottom: "1px solid #E2E8F0" }}>
                       <td style={{ padding: "12px 16px", color: C.muted, fontWeight: 600, background: "#F8FAFC" }}>報名場次</td>
                       <td style={{ padding: "12px 16px", fontSize: 13, lineHeight: 1.8 }}>
@@ -944,6 +969,18 @@ function App() {
                       }}>{groupSizeSaving ? "儲存中..." : "💾 儲存人數上限"}</button>
                     </Card>
 
+                    <Card title="手機欄位設定">
+                      <FieldRow label="報名時是否需要填寫手機">
+                        <div style={{ display: "flex", gap: 7 }}>
+                          <PillBtn active={requirePhone} color={C.primary}
+                            onClick={() => handleToggleRequirePhone(true)}>必填</PillBtn>
+                          <PillBtn active={!requirePhone} color={C.primary}
+                            onClick={() => handleToggleRequirePhone(false)}>選填（可不填）</PillBtn>
+                        </div>
+                      </FieldRow>
+                      {requirePhoneSaving && <div style={{ fontSize: 12, color: C.muted }}>儲存中...</div>}
+                    </Card>
+
                     <Card title="場次設定">
                       {itemsDraft.length === 0 && (
                         <div style={{ fontSize: 13, color: C.muted, marginBottom: 12, textAlign: "center", padding: "16px 0" }}>
@@ -1017,7 +1054,7 @@ function App() {
                       <Card key={r.id}>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
                           <div>
-                            <span style={{ fontWeight: 700, fontSize: 15 }}>{r.peopleSummary}</span>
+                            <span style={{ fontWeight: 700, fontSize: 15 }}>{r.nickname}</span>
                             <span style={{ marginLeft: 8, background: C.primaryLight, color: C.primary,
                               borderRadius: 5, padding: "2px 8px", fontSize: 11, fontWeight: 600 }}>{r.department}</span>
                             <span style={{ marginLeft: 6, background: "#F1F5F9", color: C.muted,
@@ -1029,7 +1066,7 @@ function App() {
                           </div>
                         </div>
                         <div style={{ fontSize: 12, color: C.muted, marginTop: 4 }}>
-                          {r.people.map(p => p.phone).filter(Boolean).join("、")} · {r.createdAt}
+                          {r.phone} · {r.createdAt}
                         </div>
                         {r.selectionsSummary && (
                           <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 8 }}>
